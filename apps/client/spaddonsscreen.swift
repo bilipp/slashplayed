@@ -1,6 +1,7 @@
 // Settings' Addons pages for one game (spsettings.swift pushes them from the game's section): Installed,
 // with each addon's version and where it updates from, Update, Update All, Remove, and the "Update
-// Automatically" switch; Browse, the catalog filtered to the game; Add from GitHub…; and Open AddOns Folder.
+// Automatically" switch; Browse, the catalog filtered to the game; Add from GitHub…; Open AddOns Folder; and
+// Catalog URL, another catalog instead of Slashplayed's.
 // The work is spaddons.m's, on its queue (sp_addons_run, through spswift.h); these pages only show what
 // it reads back (sp_addons_rows, sp_addons_browse) and say what went wrong.
 import SwiftUI
@@ -60,12 +61,15 @@ final class Addons: ObservableObject {
     let flavor: String
     @Published var rows: [AddonRow] = []
     @Published var offered: [CatalogAddon] = []
-    @Published var busy: Set<String> = []  // ids being worked on; "all", "link", and "catalog" for the rest
+    @Published var busy: Set<String> = []  // ids being worked on; "all", "link", "catalog", and "catalog-url" for the rest
     @Published var problem: String?
     @Published var ask: AddonAsk?
     @Published var linkShown = false
     @Published var link = ""
     @Published var automatic = sp_addons_auto()
+    @Published var customCatalog: String?  // the URL used instead of Slashplayed's catalog, for every game
+    @Published var catalogShown = false
+    @Published var catalogText = ""
     private var refreshed = false
     private var afterRefresh: [() -> Void] = []
 
@@ -77,6 +81,7 @@ final class Addons: ObservableObject {
     func reload() {
         rows = sp_addons_rows(flavor).map { AddonRow($0 as NSDictionary) }
         offered = sp_addons_browse(flavor).map { CatalogAddon($0 as NSDictionary) }
+        customCatalog = sp_addons_custom_catalog()
     }
 
     // The catalog (and GitHub links' latest releases), once per sheet: the Installed page's updates come from it.
@@ -159,6 +164,24 @@ final class Addons: ObservableObject {
         if !text.isEmpty { run("link", text, busy: "link") }
     }
 
+    // Catalog URL's field, with the one in use, or the one just refused, to correct.
+    func editCatalog() {
+        if catalogText.isEmpty { catalogText = customCatalog ?? "" }
+        catalogShown = true
+    }
+
+    // `text` "" is Slashplayed's again. The other games' pages read the change when they next appear.
+    func setCatalog(_ text: String) {
+        busy.insert("catalog-url")
+        sp_addons_set_catalog(text) { [weak self] problem in
+            guard let self else { return }
+            busy.remove("catalog-url")
+            reload()
+            if let problem { self.problem = problem }
+            if problem == nil || text.isEmpty { catalogText = "" }
+        }
+    }
+
     func setAutomatic(_ on: Bool) {
         sp_addons_set_auto(on)
         automatic = sp_addons_auto()
@@ -220,6 +243,7 @@ struct AddonsView: View {
             installed
             updates
             add
+            catalog
         }
         .listStyle(.insetGrouped)
         .navigationTitle("\(name) Addons")
@@ -293,10 +317,25 @@ struct AddonsView: View {
             }
             Button("Open AddOns Folder") { addons.openFolder() }
         } footer: {
-            Text("Each addon downloads from where its author publishes it, checked against Slashplayed’s catalog. Add from GitHub installs the latest release of a repository the catalog doesn’t have.")
+            Text("Each addon downloads from where its author publishes it, checked against the catalog. Add from GitHub installs the latest release of a repository the catalog doesn’t have.")
+        }
+    }
+
+    private var catalog: some View {
+        Section {
+            BusyOr(busy: addons.busy.contains("catalog-url")) {
+                Button { addons.editCatalog() } label: {
+                    LabeledContent("Catalog URL") { Text(addons.customCatalog.flatMap(catalogHost) ?? "Slashplayed’s") }
+                }
+            }
+        } footer: {
+            Text("For every game. Another catalog replaces Slashplayed’s, and what it lists is installed as it says, so use only one you trust.")
         }
     }
 }
+
+// What stands for a catalog's URL where there's no room for all of it.
+private func catalogHost(_ url: String) -> String? { URL(string: url)?.host() }
 
 // The catalog's addons for the game, searchable.
 struct AddonBrowseView: View {
@@ -315,7 +354,9 @@ struct AddonBrowseView: View {
             Section {
                 if addons.offered.isEmpty {
                     if addons.busy.contains("catalog") { ProgressView() }
-                    else { Text("The catalog couldn’t be downloaded. Check your connection, then come back.").foregroundStyle(.secondary) }
+                    else if addons.customCatalog != nil {
+                        Text("Your catalog has no addons for \(sp_flavor_name(addons.flavor)), or couldn’t be downloaded.").foregroundStyle(.secondary)
+                    } else { Text("The catalog couldn’t be downloaded. Check your connection, then come back.").foregroundStyle(.secondary) }
                 }
                 ForEach(shown) { a in
                     HStack(alignment: .top) {
@@ -329,7 +370,9 @@ struct AddonBrowseView: View {
                     }
                 }
             } footer: {
-                if !addons.offered.isEmpty {
+                if let host = addons.customCatalog.flatMap(catalogHost) {
+                    Text("From your catalog at \(host).")
+                } else if !addons.offered.isEmpty {
                     Text("Addons whose authors publish them on GitHub, WoWInterface, or Tukui, for \(sp_flavor_name(addons.flavor)). Addons only on CurseForge or Wago aren’t here: add those in Files.")
                 }
             }
@@ -353,7 +396,8 @@ struct AddonBrowseView: View {
     }
 }
 
-// The pages' alerts: what went wrong, Remove's confirmation, the dependency ask, and Add from GitHub's field.
+// The pages' alerts: what went wrong, Remove's confirmation, the dependency ask, and the fields of Add from GitHub
+// and Catalog URL.
 private struct AddonAlerts: ViewModifier {
     @ObservedObject var addons: Addons
 
@@ -392,6 +436,19 @@ private struct AddonAlerts: ViewModifier {
                 Button("Add") { addons.addLink() }
             } message: {
                 Text("owner/repo, or its link. Its latest release is installed and kept up to date.")
+            }
+            .alert("Catalog URL", isPresented: $addons.catalogShown) {
+                TextField("https://example.com/addons.json", text: $addons.catalogText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                Button("Cancel", role: .cancel) { addons.catalogText = "" }
+                Button("Use This Catalog") { addons.setCatalog(addons.catalogText) }
+                if addons.customCatalog != nil {
+                    Button("Use Slashplayed’s Catalog") { addons.setCatalog("") }
+                }
+            } message: {
+                Text("The link to an addons.json in the format of Slashplayed’s catalog. It replaces that catalog for every game.")
             }
     }
 

@@ -320,7 +320,14 @@ Settings pages are `spaddonsscreen.swift`). There's no key and no partner: the c
 [paulstraw/slashplayed-addons](https://github.com/paulstraw/slashplayed-addons), is a JSON index rebuilt
 hourly on Pages that names each addon's file where its author publishes it (a GitHub release, Tukui,
 WoWInterface), its size, SHA-256, games, folders (zip path prefixes to `AddOns/<name>`), and requirements.
-The device downloads the author's file and checks it against the index before unpacking anything. A GitHub
+The device downloads the author's file and checks it against the index before unpacking anything. **Catalog
+URL** swaps the index for another of the same schema, for every game (the `sp_addons_catalog_url` default;
+https only). A new one is saved only once it's been downloaded and read, so a mistyped URL changes nothing;
+going back to Slashplayed's works offline. Each URL's last copy is a file of its own
+(`Library/spaddons-catalog.json`, or `spaddons-catalog-<hash of the URL>.json`), so one catalog's addons are
+never read as another's. Entries of the wrong shape are left out, since the start screen reads the index at
+every launch, and an index that gives no SHA-256 for a file has its updates told by version. The log names
+only the URL's host. A GitHub
 link not in the catalog installs the repo's latest release: the zip `release.json` (the BigWigs packager's)
 names for the game, else its one zip, checked against the asset's digest and the catalog's Interface range
 for the game. The zip reader is our own over zlib: it refuses absolute paths, `..`, backslashes, symlinks,

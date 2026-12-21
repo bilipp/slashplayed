@@ -1,6 +1,6 @@
 // Addons on the device (spaddons.m): installing, updating, and removing the addons in each game's
 // Interface/AddOns, from Slashplayed's catalog (https://github.com/paulstraw/slashplayed-addons, published
-// as addons.json) or a GitHub link, with no key and no companion. Foundation only, so the companion's tests
+// as addons.json), another catalog of the same shape by its URL, or a GitHub link, with no key and no companion. Foundation only, so the companion's tests
 // build it for the Mac too and run it against zips and catalogs they make themselves.
 #import <Foundation/Foundation.h>
 #import "spcdn.h"  // SPFetch
@@ -30,6 +30,21 @@ NSDictionary *_Nullable sp_addons_catalog(NSData *_Nullable json, NSString *_Nul
 // The catalog's addons offered for `flavor`, by name: each its catalog entry with "file", its one file for
 // that game (the catalog puts each game in at most one).
 NSArray<NSDictionary *> *sp_addons_offered(NSDictionary *_Nullable catalog, NSString *flavor);
+
+// The https URL typed for another catalog (https:// may be left out), or nil and *problem.
+NSURL *_Nullable sp_addons_catalog_link(NSString *text, NSString *_Nullable *_Nonnull problem);
+
+// The catalog in use, one for every game: Slashplayed's, or the URL in `defaults` (sp_addons_catalog_url) instead
+// of it. `library` keeps each one's last download, in a file of its own.
+//
+// Changes it to the catalog at `text`, once that's downloaded and read (else NO, *problem, and the one in use
+// stays), or with "" back to Slashplayed's, which always works (*problem then says that no copy of it could be had).
+BOOL sp_addons_catalog_use(NSString *text, NSString *library, NSUserDefaults *defaults, SPFetch fetch,
+                           NSString *_Nullable *_Nonnull problem);
+// The one in use, downloaded and kept (nil and *problem when it couldn't be), and as last kept (nil before that).
+NSDictionary *_Nullable sp_addons_catalog_download(NSString *library, NSUserDefaults *defaults, SPFetch fetch,
+                                                   NSString *_Nullable *_Nonnull problem);
+NSDictionary *_Nullable sp_addons_catalog_kept(NSString *library, NSUserDefaults *defaults);
 
 // ---- one game's addons
 //
@@ -74,8 +89,12 @@ NSString *sp_addons_check_github(NSString *record, NSString *flavor, SPFetch fet
 // queue for everything below (a download and its swap never interleave with another's), each `done` on the
 // main queue with nil or what went wrong, for the person.
 
-// The catalog as last downloaded (Library/spaddons-catalog.json), nil before the first.
+// The catalog in use as last downloaded (Library/spaddons-catalog.json, or another's spaddons-catalog-<hash of its
+// URL>.json), nil before the first.
 NSDictionary *_Nullable sp_addons_cached_catalog(void);
+// The URL of the catalog used instead of Slashplayed's, nil for Slashplayed's; and sp_addons_catalog_use for it.
+NSString *_Nullable sp_addons_custom_catalog(void);
+void sp_addons_set_catalog(NSString *text, void (^done)(NSString *_Nullable problem));
 // sp_addons_list and sp_addons_offered for the game, with that catalog; and the game's Interface/AddOns.
 NSArray<NSDictionary *> *sp_addons_rows(NSString *flavor);
 NSArray<NSDictionary *> *sp_addons_browse(NSString *flavor);

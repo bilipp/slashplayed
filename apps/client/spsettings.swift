@@ -243,7 +243,8 @@ final class Settings: ObservableObject {
     // Display > Scale (0 is Automatic), so a test can set it without taps; it's saved, as a tap's is.
     // `files-<flavor>` is that game's Open in Files tapped. `region-<flavor>-<us|eu|kr|tw|follow>` picks that game's
     // Region, saved as a pick is (follow: Follow Mac, or Automatic, which deletes the pick). `addons-<flavor>` is that game's Addons
-    // page, `addons-browse-<flavor>` its catalog, and `addons-link-<flavor>` Add from GitHub's field;
+    // page, `addons-browse-<flavor>` its catalog, `addons-link-<flavor>` Add from GitHub's field, and
+    // `addons-catalog-<flavor>` Catalog URL's;
     // `addon-install-<flavor>-<catalog id>`, `addon-update-` and `addon-remove-<flavor>-<id>`, and `addon-link-<flavor>-<owner/repo>`
     // are those taps (a real install or removal, as a tap's is), the install with its dependency ask, the
     // removal with no confirmation. `relaunch` is a game's Exit Game:
@@ -332,6 +333,9 @@ final class Settings: ObservableObject {
         if open == nil, let f = suffix("addons-browse-"), flavors.contains(f) { open = { self.push([.addons(f), .browse(f)]) } }
         if open == nil, let f = suffix("addons-link-"), flavors.contains(f) {
             open = { self.push([.addons(f)]); self.addons(f).linkShown = true }
+        }
+        if open == nil, let f = suffix("addons-catalog-"), flavors.contains(f) {
+            open = { self.push([.addons(f)]); self.addons(f).editCatalog() }
         }
         // addon-<install|update|remove|link>-<flavor>-<id or link>: that tap, on the game's Addons page.
         for action in ["install", "update", "remove", "link"] where open == nil {

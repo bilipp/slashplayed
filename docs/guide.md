@@ -127,6 +127,12 @@ Each game's **Addons** in Slashplayed's Settings (the gear on the start screen) 
 - Addons you added in Files are listed as updated by hand. One the catalog has (matched by its folder
   names) can be updated from it: its Update replaces your copy with the catalog's.
 - **Open AddOns Folder** opens the folder in Files.
+- **Catalog URL** uses another catalog instead of Slashplayed's, for every game: the `https://` link to a JSON
+  file in [the same format](https://github.com/paulstraw/slashplayed-addons#addonsjson) (the file itself, so on
+  GitHub its **Raw** link). Slashplayed checks that it can read the catalog before it switches. Addons you already
+  installed stay, and update from the new catalog when it lists them under the same `id`. **Use Slashplayed's
+  Catalog**, in the same place, goes back. Nobody at Slashplayed checks another catalog, so use only one
+  you trust.
 
 Changes apply the next time the game starts. Addons only on CurseForge or Wago aren't in the catalog; add
 those in Files. When you quit a game (Exit Game or Quit), Slashplayed opens again on its start screen, so

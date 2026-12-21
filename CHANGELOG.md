@@ -6,6 +6,12 @@ All notable changes to Slashplayed are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Your own addon catalog: **Catalog URL**, on a game's Addons page in Slashplayed's Settings, takes the link
+  to an `addons.json` in the format of Slashplayed's catalog and uses it instead, for every game. **Use
+  Slashplayed's Catalog** goes back.
+
 ## [1.13.0] - 2026-12-20
 
 ### Added

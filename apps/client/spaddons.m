@@ -1,5 +1,5 @@
 // Addons on the device: the catalog (https://github.com/paulstraw/slashplayed-addons, whose README has
-// addons.json's schema), GitHub links, a zip reader over zlib, each game's record of what Slashplayed
+// addons.json's schema, or another the person set by its URL), GitHub links, a zip reader over zlib, each game's record of what Slashplayed
 // installed, and the installs, updates, and removals (spaddons.h). Settings' Addons screen
 // (spaddonsscreen.swift) and the start screen's check run them on one serial queue (the device's side, at the
 // end), never once a game has started: the game reads its AddOns in this process (sp_addons_hold).
@@ -306,13 +306,18 @@ NSDictionary *sp_addons_catalog(NSData *json, NSString **problem) {
 NSArray<NSDictionary *> *sp_addons_offered(NSDictionary *catalog, NSString *flavor) {
     NSMutableArray *out = [NSMutableArray array];
     for (NSDictionary *a in catalog[@"addons"]) {
-        if (![a isKindOfClass:NSDictionary.class] || ![a[@"id"] isKindOfClass:NSString.class]) continue;
+        // Anyone's catalog can be set, and the start screen reads it at every launch: an entry of the wrong shape
+        // is left out here, before something downstream could crash on it each time the app opens.
+        if (![a isKindOfClass:NSDictionary.class] || ![a[@"id"] isKindOfClass:NSString.class] ||
+            ![a[@"files"] isKindOfClass:NSArray.class])
+            continue;
         for (NSDictionary *f in a[@"files"])
             if ([f isKindOfClass:NSDictionary.class] && [f[@"flavors"] isKindOfClass:NSArray.class] && [f[@"flavors"] containsObject:flavor]) {
                 NSMutableDictionary *e = [a mutableCopy];
                 e[@"file"] = f;
                 e[@"source"] = @"catalog";
                 if (![e[@"name"] isKindOfClass:NSString.class]) e[@"name"] = a[@"id"];
+                if (![e[@"version"] isKindOfClass:NSString.class]) e[@"version"] = @"";
                 [out addObject:e];
                 break;
             }
@@ -336,10 +341,84 @@ static NSDictionary *catalog_repo(NSDictionary *catalog, NSString *repo) {
 // when the catalog doesn't say.
 static BOOL interfaces_fit(NSArray<NSNumber *> *interfaces, NSDictionary *catalog, NSString *flavor) {
     NSArray *range = [catalog[@"flavors"] isKindOfClass:NSDictionary.class] ? catalog[@"flavors"][flavor] : nil;
-    if (![range isKindOfClass:NSArray.class] || range.count != 2) return YES;
+    if (![range isKindOfClass:NSArray.class] || range.count != 2 || ![range[0] isKindOfClass:NSNumber.class] ||
+        ![range[1] isKindOfClass:NSNumber.class])
+        return YES;
     for (NSNumber *i in interfaces)
         if (i.integerValue >= [range[0] integerValue] && i.integerValue <= [range[1] integerValue]) return YES;
     return NO;
+}
+
+// Whether the catalog's file for `entry` isn't the one recorded: by its SHA-256, or, in a catalog that gives none,
+// by the version (else such an addon would be updated again at every check). A partly installed one is recorded
+// with no SHA-256, so it's always offered again.
+static BOOL is_newer(NSDictionary *entry, NSDictionary *recorded) {
+    NSString *digest = entry[@"file"][@"sha256"];
+    if ([digest isKindOfClass:NSString.class]) return ![digest.lowercaseString isEqual:recorded[@"sha256"]];
+    return [recorded[@"sha256"] isEqual:@""] || ![entry[@"version"] isEqual:recorded[@"version"]];
+}
+
+NSURL *sp_addons_catalog_link(NSString *text, NSString **problem) {
+    NSString *s = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![s containsString:@"://"]) s = [@"https://" stringByAppendingString:s];
+    NSURL *url = [NSURL URLWithString:s];
+    if (!url.host.length) { *problem = @"That isn’t a URL. Paste the link to the catalog’s JSON file."; return nil; }
+    // http would be refused by the system anyway (App Transport Security), with an error that says less.
+    if (![url.scheme.lowercaseString isEqual:@"https"]) { *problem = @"The catalog’s URL has to start with https://."; return nil; }
+    return url;
+}
+
+static NSString *const default_catalog = @"https://paulstraw.github.io/slashplayed-addons/addons.json";
+static NSString *const catalog_key = @"sp_addons_catalog_url";
+
+static NSString *custom_catalog(NSUserDefaults *defaults) {
+    NSString *s = [defaults stringForKey:catalog_key];
+    return s.length ? s : nil;
+}
+
+// Where the catalog from `custom` (nil for Slashplayed's) is kept: a file per URL, so one catalog's addons are
+// never read as another's, whenever the URL changes.
+static NSString *kept_path(NSString *library, NSString *custom) {
+    NSString *name = custom ? [NSString stringWithFormat:@"spaddons-catalog-%@.json",
+                                                         [sha256([custom dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:16]]
+                            : @"spaddons-catalog.json";
+    return [library stringByAppendingPathComponent:name];
+}
+
+static NSDictionary *download_catalog(NSString *custom, NSString *library, SPFetch fetch, NSString **problem) {
+    NSString *why = nil;
+    NSData *data = fetch([NSURL URLWithString:custom ?: default_catalog], NSMakeRange(0, 0), &why);
+    if (!data) { *problem = [NSString stringWithFormat:@"The addon catalog couldn’t be downloaded (%@).", why]; return nil; }
+    NSDictionary *catalog = sp_addons_catalog(data, problem);
+    if (catalog) [data writeToFile:kept_path(library, custom) atomically:YES];
+    return catalog;
+}
+
+NSDictionary *sp_addons_catalog_kept(NSString *library, NSUserDefaults *defaults) {
+    NSString *problem = nil;
+    return sp_addons_catalog([NSData dataWithContentsOfFile:kept_path(library, custom_catalog(defaults))], &problem);
+}
+
+NSDictionary *sp_addons_catalog_download(NSString *library, NSUserDefaults *defaults, SPFetch fetch, NSString **problem) {
+    return download_catalog(custom_catalog(defaults), library, fetch, problem);
+}
+
+BOOL sp_addons_catalog_use(NSString *text, NSString *library, NSUserDefaults *defaults, SPFetch fetch, NSString **problem) {
+    NSString *was = custom_catalog(defaults), *custom = nil;
+    if ([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+        NSURL *url = sp_addons_catalog_link(text, problem);
+        if (!url) return NO;
+        if (![url.absoluteString isEqual:default_catalog]) custom = url.absoluteString;
+    }
+    // Another catalog is taken only once it's been read, so a mistyped URL leaves the one in use alone.
+    // Slashplayed's own always is: going back to it has to work offline too.
+    if (custom && !download_catalog(custom, library, fetch, problem)) return NO;
+    if (custom) [defaults setObject:custom forKey:catalog_key];
+    else [defaults removeObjectForKey:catalog_key];
+    if (was && ![was isEqual:custom]) [NSFileManager.defaultManager removeItemAtPath:kept_path(library, was) error:nil];
+    NSString *why = nil;
+    if (!custom && !download_catalog(nil, library, fetch, &why) && !sp_addons_catalog_kept(library, defaults)) *problem = why;
+    return YES;
 }
 
 // ---- the record
@@ -457,7 +536,7 @@ NSArray<NSDictionary *> *sp_addons_list(NSString *game, NSString *record, NSDict
             NSDictionary *e = offered[a[@"id"]];
             if (e) {
                 row[@"latest"] = e[@"version"] ?: @"";
-                if (![e[@"file"][@"sha256"] isEqual:a[@"sha256"]]) row[@"update"] = @YES;
+                if (is_newer(e, a)) row[@"update"] = @YES;
             }
         }
         [rows addObject:row];
@@ -465,7 +544,8 @@ NSArray<NSDictionary *> *sp_addons_list(NSString *game, NSString *record, NSDict
     // Folders added by hand that a catalog addon installs: updatable from it.
     for (NSDictionary *e in offered.allValues) {
         NSMutableArray *mine = [NSMutableArray array];
-        for (NSDictionary *f in e[@"file"][@"folders"])
+        NSArray *folders = [e[@"file"][@"folders"] isKindOfClass:NSArray.class] ? e[@"file"][@"folders"] : nil;
+        for (NSDictionary *f in folders)
             if ([f isKindOfClass:NSDictionary.class] && [left containsObject:f[@"name"]]) [mine addObject:f[@"name"]];
         if (!mine.count) continue;
         [left minusSet:[NSSet setWithArray:mine]];
@@ -545,7 +625,7 @@ NSDictionary *sp_addons_github(NSString *link, NSString *flavor, NSDictionary *c
     if (known) {
         for (NSDictionary *e in sp_addons_offered(catalog, flavor))
             if ([e[@"id"] isEqual:known[@"id"]]) return e;
-        *problem = [NSString stringWithFormat:@"%@ is in Slashplayed’s catalog, but has no file for this game.", known[@"name"] ?: repo];
+        *problem = [NSString stringWithFormat:@"%@ is in the catalog, but has no file for this game.", known[@"name"] ?: repo];
         return nil;
     }
     NSString *why = nil;
@@ -778,13 +858,10 @@ NSString *sp_addons_remove(NSString *ident, NSString *game, NSString *record, NS
 
 // ---- the device's: paths, the queue, and the start screen's check
 
-static NSString *const catalog_url = @"https://paulstraw.github.io/slashplayed-addons/addons.json";
-
 static NSString *home(NSString *relative) { return [NSHomeDirectory() stringByAppendingPathComponent:relative]; }
 static NSString *game_path(NSString *flavor) { return home([NSString stringWithFormat:@"Documents/_%@_", flavor]); }
 static NSString *record_path(NSString *flavor) { return home([NSString stringWithFormat:@"Library/spaddons-%@.json", flavor]); }
 static NSString *staging_path(void) { return home(@"Library/spaddons-staging"); }
-static NSString *catalog_path(void) { return home(@"Library/spaddons-catalog.json"); }
 
 // The launcher's log line (launcher.m's say: stderr, which the libSystem shim tees to Documents/spconsole.log).
 static void say(NSString *s) { fprintf(stderr, "[sp:launch] addons: %s\n", s.UTF8String); }
@@ -803,18 +880,27 @@ static SPFetch session(void) {
 }
 
 NSDictionary *sp_addons_cached_catalog(void) {
-    NSString *problem = nil;
-    return sp_addons_catalog([NSData dataWithContentsOfFile:catalog_path()], &problem);
+    return sp_addons_catalog_kept(home(@"Library"), NSUserDefaults.standardUserDefaults);
+}
+
+NSString *sp_addons_custom_catalog(void) { return custom_catalog(NSUserDefaults.standardUserDefaults); }
+
+void sp_addons_set_catalog(NSString *text, void (^done)(NSString *problem)) {
+    dispatch_async(addons_queue(), ^{
+        NSString *problem = nil;
+        BOOL used = sp_addons_catalog_use(text, home(@"Library"), NSUserDefaults.standardUserDefaults, session(), &problem);
+        // Its host only: the rest of someone's URL can hold a key, and people share this log.
+        NSString *custom = sp_addons_custom_catalog();
+        say([NSString stringWithFormat:@"catalog: %@%@%@", used ? @"now " : @"still ",
+                                       custom ? [NSURL URLWithString:custom].host : @"Slashplayed’s",
+                                       problem ? [@": " stringByAppendingString:problem] : @""]);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(problem); });
+    });
 }
 
 // The catalog, fetched and kept in Library/ for the next screen. nil and *problem when it couldn't be.
 static NSDictionary *refresh_catalog(SPFetch fetch, NSString **problem) {
-    NSString *why = nil;
-    NSData *data = fetch([NSURL URLWithString:catalog_url], NSMakeRange(0, 0), &why);
-    if (!data) { *problem = [NSString stringWithFormat:@"The addon catalog couldn’t be downloaded (%@).", why]; return nil; }
-    NSDictionary *catalog = sp_addons_catalog(data, problem);
-    if (catalog) [data writeToFile:catalog_path() atomically:YES];
-    return catalog;
+    return sp_addons_catalog_download(home(@"Library"), NSUserDefaults.standardUserDefaults, fetch, problem);
 }
 
 NSArray<NSDictionary *> *sp_addons_rows(NSString *flavor) {

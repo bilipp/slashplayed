@@ -325,4 +325,106 @@ final class AddonsTests: XCTestCase {
         XCTAssertEqual(problem, "The addon catalog needs a newer Slashplayed.")
         XCTAssertNil(sp_addons_catalog(Data("<html>".utf8), &problem))
     }
+
+    /// What's typed for another catalog: an https URL, with or without its scheme.
+    func testCatalogLink() {
+        var problem: NSString?
+        for typed in ["https://example.com/a/addons.json", " example.com/a/addons.json\n"] {
+            XCTAssertEqual(sp_addons_catalog_link(typed, &problem)?.absoluteString, "https://example.com/a/addons.json")
+        }
+        XCTAssertNil(problem)
+        XCTAssertNil(sp_addons_catalog_link("http://example.com/addons.json", &problem))
+        XCTAssertEqual(problem, "The catalog’s URL has to start with https://.")
+        for typed in ["https://", "file:///addons.json", ""] { XCTAssertNil(sp_addons_catalog_link(typed, &problem), typed) }
+    }
+
+    /// Another catalog replaces Slashplayed's once it's been read, a bad one changes nothing, each is kept
+    /// apart from the other's, and going back works offline.
+    func testCustomCatalog() throws {
+        let suite = "sp-addons-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = root.appending(path: "Library").path
+        try FileManager.default.createDirectory(atPath: library, withIntermediateDirectories: true)
+        let ours = "https://paulstraw.github.io/slashplayed-addons/addons.json", mine = "https://example.com/mine.json"
+        let server = Server(), z = Self.zip(["Mine/Mine.toc": Self.toc("Mine", version: "1")])
+        server.files[ours] = try JSONSerialization.data(withJSONObject: catalog([entry("grid2", "1", z, folders: ["Grid2"])]))
+        server.files[mine] = try JSONSerialization.data(withJSONObject: catalog([entry("mine", "1", z, folders: ["Mine"])]))
+        server.files["https://example.com/page"] = Data("<html>".utf8)
+        var problem: NSString?
+        func ids() -> [String] {
+            (sp_addons_offered(sp_addons_catalog_kept(library, defaults), "retail") as! [[String: Any]]).map { $0["id"] as! String }
+        }
+        func files() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: library).sorted() }
+
+        XCTAssertNotNil(sp_addons_catalog_download(library, defaults, server.fetch, &problem))
+        XCTAssertEqual(ids(), ["grid2"])
+
+        // Missing, or not a catalog: Slashplayed's stays.
+        XCTAssertFalse(sp_addons_catalog_use("example.com/none.json", library, defaults, server.fetch, &problem))
+        XCTAssertFalse(sp_addons_catalog_use("example.com/page", library, defaults, server.fetch, &problem))
+        XCTAssertNil(defaults.string(forKey: "sp_addons_catalog_url"))
+        XCTAssertEqual(ids(), ["grid2"])
+
+        problem = nil
+        XCTAssertTrue(sp_addons_catalog_use("example.com/mine.json", library, defaults, server.fetch, &problem))
+        XCTAssertNil(problem)
+        XCTAssertEqual(defaults.string(forKey: "sp_addons_catalog_url"), mine)
+        XCTAssertEqual(ids(), ["mine"])
+
+        // Later refreshes ask that URL only, and a failed one keeps the last copy.
+        server.fetched = []
+        XCTAssertNotNil(sp_addons_catalog_download(library, defaults, server.fetch, &problem))
+        XCTAssertEqual(server.fetched, [mine])
+        server.files = [:]
+        XCTAssertNil(sp_addons_catalog_download(library, defaults, server.fetch, &problem))
+        XCTAssertEqual(ids(), ["mine"])
+
+        // Back, offline: the copy of Slashplayed's kept from before, with the other's deleted.
+        problem = nil
+        XCTAssertTrue(sp_addons_catalog_use(" ", library, defaults, server.fetch, &problem))
+        XCTAssertNil(problem)
+        XCTAssertNil(defaults.string(forKey: "sp_addons_catalog_url"))
+        XCTAssertEqual(ids(), ["grid2"])
+        XCTAssertEqual(try files(), ["spaddons-catalog.json"])
+    }
+
+    /// Anyone can write a catalog: entries of the wrong shape are left out, or do without what's wrong, and the
+    /// rest still works.
+    func testMalformedCatalogEntries() throws {
+        try put("Good/Good.toc", Self.toc("Good", version: "1"))
+        let z = Self.zip(["Good/Good.toc": Self.toc("Good", version: "2")])
+        var odd = entry("odd", "1", z, folders: ["Odd"])
+        odd["version"] = 3
+        odd["name"] = NSNull()
+        odd["files"] = [["flavors": ["retail"], "url": 7, "size": "big", "sha256": 1, "folders": "Odd", "requires": "x"] as [String: Any]]
+        let cat = catalog([["id": "text", "files": "none"], ["id": "null", "files": NSNull()], ["id": "bare"], ["id": 4], odd,
+                           entry("good", "2", z, folders: ["Good"])])
+        let offered = sp_addons_offered(cat as? [AnyHashable: Any], "retail") as! [[String: Any]]
+        XCTAssertEqual(offered.map { $0["id"] as? String }, ["good", "odd"])
+        XCTAssertEqual(offered[1]["name"] as? String, "odd")
+        XCTAssertEqual(offered[1]["version"] as? String, "")
+        XCTAssertEqual(list(cat).map { $0["id"] as? String }, ["hand:good"])
+        XCTAssertEqual(install(offered[1], cat, Server()).1, "odd has no file to download.")
+    }
+
+    /// A catalog that gives no SHA-256: its addon is updated when its version changes, not at every check. One
+    /// that writes it in capitals is the same file.
+    func testCatalogWithoutDigests() throws {
+        let z = Self.zip(["Mine/Mine.toc": Self.toc("Mine", version: "1")]), server = Server()
+        server.files["https://example.com/mine-1.zip"] = z
+        func bare(_ version: String) -> [String: Any] {
+            var e = entry("mine", version, z, folders: ["Mine"])
+            var file = (e["files"] as! [[String: Any]])[0]
+            file["sha256"] = nil
+            e["files"] = [file]
+            return e
+        }
+        let cat = catalog([bare("1")])
+        let (line, why) = install((sp_addons_offered(cat as? [AnyHashable: Any], "retail") as! [[String: Any]])[0], cat, server)
+        XCTAssertNotNil(line, why ?? "")
+        XCTAssertNil(list(cat).first?["update"])
+        XCTAssertEqual(list(catalog([bare("2")])).first?["update"] as? Bool, true)
+        XCTAssertNil(list(catalog([entry("mine", "1", z, folders: ["Mine"], sha: Self.sha(z).uppercased())])).first?["update"])
+    }
 }
